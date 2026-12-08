@@ -1,0 +1,1587 @@
+{
+  "name": "Job Radar",
+  "nodes": [
+    {
+      "parameters": {
+        "fieldToSplitOut": "jobs",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        -48
+      ],
+      "id": "e2f15881-d49d-4432-b2ba-6eee82924938",
+      "name": "Split Out"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Turn encoded entities back into real characters (&lt; → <, etc.)\nfunction decode(s) {\n  return s\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\")\n    .replace(/&nbsp;/g, ' ')\n    .replace(/&amp;/g, '&'); // must be last, or \"&amp;lt;\" would become \"<\"\n}\n\nlet text = decode($json.description || '');   // step 1: encoded text → real HTML\n\ntext = text\n  .replace(/<br\\s*\\/?>/gi, '\\n')                // line breaks → newline\n  .replace(/<li[^>]*>/gi, '- ')                 // list items → \"- \"\n  .replace(/<\\/(p|div|li|h\\d)>/gi, '\\n')        // end of block → newline\n  .replace(/<[^>]+>/g, '');                     // remove all remaining tags\n\ntext = decode(text)                             // step 2: entities that were inside the HTML\n  .replace(/[ \\t]+/g, ' ')                      // collapse repeated spaces\n  .replace(/\\n\\s*\\n+/g, '\\n\\n')                 // collapse empty lines\n  .trim();\n\nreturn { json: { ...$json, description: text } };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        -48
+      ],
+      "id": "b73f04c7-c7fa-4378-99eb-bca129fde017",
+      "name": "Clean HTML"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const job = $('Clean HTML').item.json;\n\n// Allowed values: anything else is mapped to a safe default\nconst CATS = ['language', 'framework', 'tool', 'cloud', 'database', 'concept'];\nconst SENIORITY = ['junior', 'mid', 'senior', 'unknown'];\n\nconst skills = ($json.output.skills || [])\n  .map(s => ({\n    name: String(s.name || '').trim(),\n    category: CATS.includes(String(s.category).toLowerCase()) ? String(s.category).toLowerCase() : 'concept',\n    level: String(s.level).toLowerCase() === 'nice_to_have' ? 'nice_to_have' : 'required',\n  }))\n  .filter(s => s.name);                                     // drop empty names\n\nconst sen = String($json.output.seniority || '').toLowerCase();\n\nreturn {\n  json: {\n    job_id: job.job_id,\n    title: job.title,\n    company: job.company,\n    url: job.url,\n    location: job.location,\n    seniority: SENIORITY.includes(sen) ? sen : 'unknown',\n    skills,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2704,
+        -48
+      ],
+      "id": "e8e75cb1-c1e6-4a3f-acf7-03e56cd54575",
+      "name": "Merge Job + Skills"
+    },
+    {
+      "parameters": {
+        "jsCode": "const companies = [\n  'databricks',\n  'woltisrael',\n  'datadog',\n  'cloudflare',\n  'mongodb',\n  'figma',\n  'nice',\n  'payoneer',\n  'taboola',\n  'appsflyer',\n  'gongio',\n  'catonetworks',\n  'similarweb',\n  'pendo',\n  'pagayais',\n  'elastic',\n  'gitlab',\n  'nebius',\n  'verifone',\n  'orcasecurity',\n  'bigid',\n  'nextinsurance',\n  'outbrain',\n  'myheritage',\n  'via'\n];\n\nreturn companies.map(c => ({ json: { company: c } }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        -48
+      ],
+      "id": "abbe87de-0b27-4e3b-b190-e17dddc347a2",
+      "name": "Companies"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1) Different names for the same skill → one canonical name\nconst ALIASES = {\n  'kafka': 'Apache Kafka',\n  'airflow': 'Apache Airflow',\n  'spark': 'Apache Spark',\n  'rag': 'Retrieval-Augmented Generation',\n  'llm': 'Large Language Models',\n  'llms': 'Large Language Models',\n  'k8s': 'Kubernetes',\n  'js': 'JavaScript',\n  'ts': 'TypeScript',\n  'golang': 'Go',\n  'postgres': 'PostgreSQL',\n  'gcp': 'Google Cloud',\n  'google cloud platform': 'Google Cloud',\n  'amazon web services': 'AWS',\n};\n\nfunction canonical(name) {\n  const clean = name.trim();\n  return ALIASES[clean.toLowerCase()] || clean;\n}\n\n// 2) Count skills across ALL stored postings\nconst jobs = $input.all();\nlet totalJobs = 0;\nconst stats = {};\n\nfor (const item of jobs) {\n  const f = item.json.fields ?? item.json;          // Airtable nests fields\n  let skills;\n  try { skills = JSON.parse(f.skills_json || '[]'); }\n  catch { continue; }                                // skip broken rows\n  if (skills.length === 0) continue;                 // skip rows without skills\n  totalJobs++;\n\n  const title = (f.title || '').trim();\n  const seen = new Set();                            // count each skill once per job\n  for (const s of skills) {\n    const name = canonical(s.name);\n    const key = name.toLowerCase();\n    if (seen.has(key)) continue;\n    seen.add(key);\n\n    if (!stats[key]) {\n      stats[key] = { skill: name, category: s.category, job_count: 0, required_count: 0, jobs: [], examples: [] };\n    }\n    const required = s.level === 'required';\n    stats[key].job_count++;\n    if (required) stats[key].required_count++;\n    stats[key].jobs.push(title);\n    stats[key].examples.push({ title, company: f.company || '', url: f.url || '', required });\n  }\n}\n\nif (totalJobs === 0) {\n  throw new Error(`Aggregate: 0 of ${jobs.length} postings have skills_json. Check the Save Posting mapping.`);\n}\n\n// 3) One item per skill, most in-demand first\nreturn Object.values(stats)\n  .map(s => ({\n    json: {\n      ...s,\n      share_pct: Math.round((100 * s.job_count) / totalJobs),\n      total_jobs: totalJobs,\n      jobs: s.jobs.join(' | '),\n      examples: s.examples\n        .sort((a, b) => b.required - a.required)                   // postings that REQUIRE the skill first\n        .filter((e, i, arr) =>                                     // at most one example per company\n          !e.company || arr.findIndex(x => x.company === e.company) === i)\n        .slice(0, 3),\n    },\n  }))\n  .sort((a, b) =>\n    b.json.job_count - a.json.job_count ||\n    b.json.required_count - a.json.required_count\n  );"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3376,
+        -48
+      ],
+      "id": "ca7e46df-5d30-43f5-bb85-effd20448760",
+      "name": "Aggregate Skills"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblo9U57fSpav5JTv",
+          "mode": "list",
+          "cachedResultName": "Postings",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tblo9U57fSpav5JTv"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "job_id": "={{ $json.job_id }}",
+            "title": "={{ $json.title }}",
+            "url": "={{ $json.url }}",
+            "location": "={{ $json.location }}",
+            "seniority": "={{ $json.seniority }}",
+            "skills": "={{ $json.skills.map(s => s.name).join(', ') }}",
+            "analyzed_at": "={{ $now.toISO() }}",
+            "skills_json": "={{ JSON.stringify($json.skills) }}",
+            "company": "={{ $json.company }}"
+          },
+          "matchingColumns": [
+            "job_id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": true,
+              "removed": true
+            },
+            {
+              "id": "job_id",
+              "displayName": "job_id",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "location",
+              "displayName": "location",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "seniority",
+              "displayName": "seniority",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "options",
+              "options": [
+                {
+                  "name": "senior",
+                  "value": "senior"
+                },
+                {
+                  "name": "mid",
+                  "value": "mid"
+                },
+                {
+                  "name": "unknown",
+                  "value": "unknown"
+                },
+                {
+                  "name": "junior",
+                  "value": "junior"
+                }
+              ],
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "skills",
+              "displayName": "skills",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "analyzed_at",
+              "displayName": "analyzed_at",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "skills_json",
+              "displayName": "skills_json",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "typecast": true
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        2928,
+        -48
+      ],
+      "id": "67335d29-92c6-4274-884d-79c7ae3d7c73",
+      "name": "Save Posting",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblo9U57fSpav5JTv",
+          "mode": "list",
+          "cachedResultName": "Postings",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tblo9U57fSpav5JTv"
+        },
+        "options": {
+          "fields": [
+            "job_id"
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        -48
+      ],
+      "id": "2a5896bc-219e-4b7e-9885-d9515c095157",
+      "name": "Existing Postings",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const seen = new Set(\n  $('Existing Postings').all()\n    .map(i => i.json.job_id ?? i.json.fields?.job_id) // flat or nested\n    .filter(Boolean)\n    .map(String)\n);\n\nconst out = $input.all().filter(i => !seen.has(String(i.json.id)));\nconsole.log(`seen=${seen.size}, in=${$input.all().length}, out=${out.length}`);\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -48
+      ],
+      "id": "3683096c-ec66-4d64-82b6-67e83e90fd3b",
+      "name": "Keep New Jobs"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Static skills from my CV (same canonical names as Aggregate Skills)\nconst MY_SKILLS = [\n  'Python', 'Java', 'C', 'SQL', 'PostgreSQL', 'JavaScript', 'React', 'Node.js',\n  'Docker', 'Git', 'Linux', 'Machine Learning', 'Scikit-learn',\n  'Large Language Models', 'LangGraph', 'smolagents', 'Retrieval-Augmented Generation',\n  'Ollama', 'Langfuse', 'Algorithms', 'Data Structures', 'Object-Oriented Programming',\n  'Agentic AI', 'Agentic Systems',\n];\n\n// Skills I completed through the learning plan (status = Done)\nconst plan = $('Learning Progress').all()\n  .map(i => i.json.fields ?? i.json)\n  .filter(f => f && f.skill);\nconst done = plan.filter(f => f.status === 'Done');\nconst learned = done.map(f => f.skill);\nconst learnedText = done.map(f => `${f.skill} (built: ${f.project || 'project'})`).join('; ');\n\n// One set of everything I have: CV + learned\nconst mine = new Set([...MY_SKILLS, ...learned].map(s => s.trim().toLowerCase()));\n\n// Market skills, already sorted by demand\nconst market = $('Aggregate Skills').all().map(i => i.json);\n\n// Deterministic step: remove exact matches, keep the top 10 candidates\nconst candidates = market.filter(s => !mine.has(s.skill.toLowerCase())).slice(0, 10);\nconst matched = market.slice(0, 20).filter(s => mine.has(s.skill.toLowerCase())).map(s => s.skill);\n\nreturn [{\n  json: {\n    candidates: candidates\n      .map((s, i) => `${i + 1}. ${s.skill} (${s.category}): in ${s.share_pct}% of postings, required in ${s.required_count} of ${s.job_count}`)\n      .join('\\n'),\n    candidate_names: candidates.map(s => s.skill),        // NEW: the list order, for mapping numbers back\n    already_have: matched.join(', '),\n    learned: learnedText,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4272,
+        -48
+      ],
+      "id": "4f7e6831-1e0a-44fe-abc5-32e025bb2814",
+      "name": "Find Gaps"
+    },
+    {
+      "parameters": {
+        "jsCode": "const o = $input.first().json.output;\nconst out = o.gaps ? o : o.output;\nif (!out || !Array.isArray(out.gaps)) {\n  throw new Error('Gap Analysis returned no gaps: ' + JSON.stringify(o).slice(0, 300));\n}\n\n// The candidate list, in the same order the AI saw it\nconst names = $('Find Gaps').first().json.candidate_names;\n\n// Number → canonical skill name; drop invalid numbers and duplicates\nconst seen = new Set();\nconst gaps = out.gaps\n  .map(g => ({ ...g, skill: names[Number(g.candidate) - 1] }))\n  .filter(g => g.skill && !seen.has(g.skill) && seen.add(g.skill));\n\nif (gaps.length === 0) {\n  throw new Error('Gap Analysis returned no valid candidate numbers: ' + JSON.stringify(out.gaps.map(g => g.candidate)));\n}\n\nreturn gaps.map((g, i) => ({\n  json: {\n    skill: g.skill,\n    priority: g.priority ?? i + 1,\n    why: g.why,\n    syllabus: g.syllabus.slice(0, 4).map((step, j) => `${j + 1}. ${step}`).join('\\n'),\n    project: g.project,\n  },\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4960,
+        -48
+      ],
+      "id": "c83aabe7-7b22-45b7-adca-129aec903d1e",
+      "name": "Split gaps"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tbltkxkPvUvB7cf0o",
+          "mode": "list",
+          "cachedResultName": "Learning Plan",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tbltkxkPvUvB7cf0o"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "skill": "={{ $json.skill }}",
+            "priority": "={{ $json.priority }}",
+            "why": "={{ $json.why }}",
+            "syllabus": "={{ $json.syllabus }}",
+            "project": "={{ $json.project }}",
+            "generated_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [
+            "skill"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": true,
+              "removed": true
+            },
+            {
+              "id": "skill",
+              "displayName": "skill",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "priority",
+              "displayName": "priority",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "why",
+              "displayName": "why",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "syllabus",
+              "displayName": "syllabus",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "project",
+              "displayName": "project",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "generated_at",
+              "displayName": "generated_at",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "options",
+              "options": [
+                {
+                  "name": "To start",
+                  "value": "To start"
+                },
+                {
+                  "name": "In progress",
+                  "value": "In progress"
+                },
+                {
+                  "name": "Done",
+                  "value": "Done"
+                }
+              ],
+              "readOnly": false,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "typecast": false
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        5184,
+        -48
+      ],
+      "id": "f5ada2b6-5a6d-4961-945c-e4c69a61703c",
+      "name": "Save Learning Plan",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Escape special characters for Telegram's HTML mode\nconst esc = s => String(s ?? '')\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n\nconst norm = s => String(s ?? '').trim().toLowerCase();\n\n// ── Read from earlier nodes ──\nconst market = $('Aggregate Skills').all().map(i => i.json);          // sorted by demand\nconst marketBySkill = new Map(market.map(s => [norm(s.skill), s]));    // fast lookup by name\nconst gaps = $('Split gaps').all().map(i => i.json)\n  .sort((a, b) => a.priority - b.priority);\nconst totalPostings = market[0]?.total_jobs ?? 0;\n\n// ── Evidence: 2 example postings with links ──\nfunction evidence(gap) {\n  const m = marketBySkill.get(norm(gap.skill));\n  if (!m) return '';                                                    // no match: show the gap without evidence\n  const examples = (m.examples || []).slice(0, 2).map(e => {\n    const label = esc(e.company ? `${e.title} @ ${e.company}` : e.title);\n    return e.url ? `<a href=\"${esc(e.url)}\">${label}</a>` : label;\n  });\n  const head = `required in ${m.required_count} of ${m.job_count} postings`;\n  return examples.length ? `${head}\\n   e.g. ${examples.join(' · ')}` : head;\n}\n\n// ── Progress ──\n// Learning Progress was read BEFORE this run's gaps were saved,\n// so a brand-new gap may not be in the table yet → it counts as \"To start\".\nconst plan = $('Learning Progress').all()\n  .map(i => i.json.fields ?? i.json)\n  .filter(f => f && f.skill);                                           // skip the empty item\nconst statusBySkill = new Map(plan.map(f => [norm(f.skill), f.status || 'To start']));\n\nconst doneCount = plan.filter(f => f.status === 'Done').length;         // all-time real progress\nconst currentStatuses = gaps.map(g => statusBySkill.get(norm(g.skill)) || 'To start');\nconst countCurrent = st => currentStatuses.filter(s => s === st).length;\nconst progress = `📈 Progress: ${doneCount} done · this week's plan: ${countCurrent('In progress')} in progress, ${countCurrent('To start')} to start`;\n\n// ── This week ──\nconst top = gaps[0];\nconst firstStep = (top.syllabus.split('\\n')[0] || '').replace(/^\\d+\\.\\s*/, '');\n\nconst lines = [\n  '<b>📊 Weekly Job Market Radar</b>',\n  `<i>Based on ${totalPostings} analyzed postings</i>`,\n  '',\n  '<b>🔥 Top skills in demand</b>',\n  ...market.slice(0, 3).map((s, i) => `${i + 1}. ${esc(s.skill)}: ${s.share_pct}% of postings`),\n  '',\n  '<b>🎯 Your skill gaps</b>',\n  ...gaps.map(g => {\n    const ev = evidence(g);\n    return `<b>${g.priority}. ${esc(g.skill)}</b>${ev ? ': ' + ev : ''}\\n${esc(g.why)}`;\n  }),\n  '',\n  '<b>✅ This week\\'s task</b>',\n  esc(firstStep),\n  '',\n  `<b>🛠 Project idea (${esc(top.skill)})</b>`,\n  esc(top.project),\n  '',\n  progress,\n];\n\n// ── Report quiet failures from \"Continue On Error\" nodes ──\nconst saveNodes = ['Save Posting', 'Save Skills', 'Save Learning Plan'];   // exact node names\nconst failed = saveNodes.flatMap(name => {\n  try {\n    return $(name).all()\n      .filter(i => i.json.error)\n      .map(i => {\n        const e = i.json.error;\n        const msg = typeof e === 'string' ? e : (e?.message ?? e?.description ?? JSON.stringify(e));\n        return `${name}: ${String(msg).slice(0, 120)}`;\n      });\n  } catch { return []; }                                                // node didn't run in this execution\n});\nif (failed.length) {\n  lines.push('', `<b>⚠️ ${failed.length} save error(s)</b>`, ...failed.slice(0, 5).map(esc));\n  if (failed.length > 5) lines.push(`…and ${failed.length - 5} more`);\n}\n\n// ── Final message ──\nlet text = lines.join('\\n');\nif (text.length > 4000) text = text.slice(0, 3990) + '…';   // Telegram's limit is 4096\n\nreturn [{ json: { text } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5408,
+        -48
+      ],
+      "id": "5158f854-531c-483d-b8f6-35c85ab5d847",
+      "name": "Build Digest"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblYW4ye51QQ8zNub",
+          "mode": "list",
+          "cachedResultName": "Skills",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tblYW4ye51QQ8zNub"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "skill": "={{ $json.skill }}",
+            "category": "={{ $json.category }}",
+            "job_count": "={{ $json.job_count }}",
+            "required_count": "={{ $json.required_count }}",
+            "share_pct": "={{ $json.share_pct }}",
+            "jobs": "={{ $json.jobs}}"
+          },
+          "matchingColumns": [
+            "skill"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": true,
+              "removed": true
+            },
+            {
+              "id": "skill",
+              "displayName": "skill",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "category",
+              "displayName": "category",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "options",
+              "options": [
+                {
+                  "name": "language",
+                  "value": "language"
+                },
+                {
+                  "name": "framework",
+                  "value": "framework"
+                },
+                {
+                  "name": "tool",
+                  "value": "tool"
+                },
+                {
+                  "name": "cloud",
+                  "value": "cloud"
+                },
+                {
+                  "name": "database",
+                  "value": "database"
+                },
+                {
+                  "name": "concept",
+                  "value": "concept"
+                }
+              ],
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "job_count",
+              "displayName": "job_count",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "required_count",
+              "displayName": "required_count",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "share_pct",
+              "displayName": "share_pct",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "jobs",
+              "displayName": "jobs",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "options",
+              "options": [
+                {
+                  "name": "To learn",
+                  "value": "To learn"
+                },
+                {
+                  "name": "In progress",
+                  "value": "In progress"
+                },
+                {
+                  "name": "Done",
+                  "value": "Done"
+                },
+                {
+                  "name": "Already have",
+                  "value": "Already have"
+                }
+              ],
+              "readOnly": false,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "typecast": true
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        3824,
+        -48
+      ],
+      "id": "acefa1ed-21b2-4379-a27c-6db29d63f336",
+      "name": "Save Skills",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## ① Trigger & Collect\nRuns weekly (Schedule) or manually (testing).\nLoads already-analyzed job IDs from Airtable, then fetches all jobs\nfrom each company's Greenhouse board, one HTTP call per company.\n\"Always Output Data\" keeps the flow running when Airtable is empty.",
+        "width": 864
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        112,
+        -272
+      ],
+      "id": "fd1b8131-4361-4675-a46a-5fff10b88cce",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## ② Filter & Prepare\nKeeps only junior roles located in Israel (city/country regex),\nin my tracks: backend, full stack, ML/data, DevOps (title regex).\nExcludes senior, manager, sales .\nSkips jobs already in Airtable (dedup), then picks N new jobs.\nSelects the needed fields and converts the HTML description to clean text.",
+        "width": 992,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        -240
+      ],
+      "id": "ee1b4565-274f-41b0-a7ac-ccce257d05a4",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## ③ Brain: AI Skill Extraction\nGemini extracts the technical skills from each job description.\nA JSON Schema enforces the structure; code normalizes the values\n(unknown categories → concept), so one odd value never fails the run.\nOne job at a time with a delay to respect rate limits (429);\nretries and a fallback model handle overloaded servers (503).",
+        "width": 496,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2304,
+        -240
+      ],
+      "id": "b2bf7dae-8c9a-40de-b654-7cd7449466d7",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## ④ Market Map\nSaves each analyzed job (upsert, so no duplicates).\nReads ALL stored postings and counts skills in code (deterministic):\nlowercase keys + alias map merge names of the same skill.\nSaves the top 30 skills to Airtable without touching my \"status\" column.",
+        "width": 992
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2928,
+        -240
+      ],
+      "id": "22bd737b-eb36-4b15-bfe9-decb8d149b2d",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## ⑤ Brain: Gap Analysis\nCode removes skills I already have: my CV skills + skills marked \"Done\"\nin the Learning Plan (Done = syllabus studied AND project built).\nONE AI call checks synonyms against my CV and selects 3 gaps BY NUMBER\nfrom the candidate list; code maps the numbers back to exact skill names,\nso the AI can't invent or rename skills.\nEach gap gets a syllabus and a project idea, saved to \"Learning Plan\".",
+        "height": 176,
+        "width": 1008,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4048,
+        -240
+      ],
+      "id": "1313334f-bb83-4cfc-94ac-657abbd88e14",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "## ⑥ Action: Weekly Digest\nBuilds ONE Telegram message: top skills, my gaps with evidence links\nto real postings (one per company), this week's task, a project idea,\nand my progress. Also reports any rows that failed to save.",
+        "width": 560,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        5136,
+        -240
+      ],
+      "id": "ef2e6050-3b2e-46bd-9478-181c78bfd748",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a career mentor for a junior software engineer.\n\nCANDIDATE PROFILE:\nThird-year Computer Science student at Tel Aviv University, 2 semesters left, GPA 86.5.\nTarget: junior/student roles in backend, full stack, ML, DevOps.\n\nCourses: Algorithms, Data Structures, Machine Learning, Intro to Data Science, Operating Systems, Computer Structure, OOP (Java), Communication Networks (in progress).\nCertificate: Hugging Face AI Agents Course.\n\nLanguages: Python, Java, C, SQL.\nAI/ML: smolagents, LangGraph, Agentic RAG, LLM API integration (OpenAI tool calling, strict JSON schemas), Scikit-learn, Ollama, Langfuse.\nTools: Linux, Git, Docker.\nOther: web development, OOP design, multi-threaded programming, Python C-API.\n\nProjects:\n- Eventry: full-stack AI event-planning platform (React, Node.js, PostgreSQL, OpenAI tool calling, Stripe). DP/greedy optimization backend. Deployed with a live demo.\n- SymNMF clustering engine in C with a Python C-API wrapper; benchmarked against K-means with Scikit-learn.\n- Autonomous AI agent for the GAIA benchmark (smolagents, Qwen2.5-Coder, BeautifulSoup, PDF/Excel parsing, regex output sanitizing).\n- Hackathon top-5 finalist (team lead): AI personalized-education platform.\n\nSKILLS ALREADY MATCHED BY EXACT NAME: {{ $json.already_have }}\n\nCOMPLETED SKILLS (syllabus studied AND the listed portfolio project built): {{ $json.learned }}\n\nCANDIDATE GAPS (top market skills not found by exact name, sorted by demand):\n{{ $json.candidates }}\n\nTasks:\n1. Some candidates may still be covered by the profile or by the completed skills under a different name (e.g. \"LLM APIs\" vs \"LLM API integration\", or a technology used in a project). List those in \"covered_by_profile\" and exclude them.\n2. From the remaining real gaps, choose exactly 3 candidates BY THEIR NUMBER in the CANDIDATE GAPS list. Each gap is exactly ONE candidate: do not merge, group, rename or invent skills. Rank by market demand, relevance for junior backend/full-stack/ML/DevOps roles, and how fast the candidate can learn it given their background and completed skills.\n3. For each gap:\n   - why: 1-2 sentences citing the demand numbers from the list.\n   - syllabus: exactly 4 weekly steps, each naming a specific free resource (official docs or tutorials).\n   - project: one small portfolio project (1-2 weeks) that builds on the candidate's existing or completed projects where possible.\n\nRules:\n- \"candidate\" is the number of the chosen skill in the CANDIDATE GAPS list (e.g. 1 for the first line).\n- priority is an integer: 1 = most important, then 2, then 3.\n- covered_by_profile must always be present (use [] if empty).",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        4560,
+        -48
+      ],
+      "id": "28f9c734-5bd8-465d-8b01-9c77d887b9e8",
+      "name": "Gap Analysis",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tbltkxkPvUvB7cf0o",
+          "mode": "list",
+          "cachedResultName": "Learning Plan",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tbltkxkPvUvB7cf0o"
+        },
+        "options": {
+          "fields": [
+            "skill",
+            "status",
+            "project"
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        4048,
+        -48
+      ],
+      "id": "81daf5d9-e54c-4805-ba01-bab9761681b7",
+      "name": "Learning Progress",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        5632,
+        -48
+      ],
+      "id": "776f7bdb-c9b4-4243-8357-7d73332ea215",
+      "name": "Send Digest",
+      "webhookId": "90017a8f-dfa4-46a4-b8eb-427a32e780c3",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "telegramApi": {
+          "id": "Bb59c1Qgh21rjxa0",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Extract the technical skills from this job posting.\n\nJob title: {{ $json.title }}\n\nDescription:\n{{ $json.description }}\n\nRules:\n- Only concrete, learnable technical skills: languages, frameworks, tools, platforms, technical concepts (e.g. \"Python\", \"Kubernetes\", \"Distributed Systems\").\n- Ignore soft skills, benefits, and the company introduction.\n- Use canonical names: \"JavaScript\" not \"JS\", \"Kubernetes\" not \"k8s\", \"PostgreSQL\" not \"Postgres\".\n- level = \"required\" if the posting requires it, \"nice_to_have\" if it's preferred/bonus.\n- seniority = one of: junior, mid, senior, unknown.\n\n- Prefer specific technologies (\"React\", \"Apache Spark\", \"AWS Lambda\") over broad areas (\"Frontend Development\", \"Data Pipelines\"). Only output a broad concept if the posting names no specific technology for it.\n- category must be one of: language, framework, tool, cloud, database, concept.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {
+          "batchSize": 1,
+          "delayBetweenBatches": 4500
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2304,
+        -48
+      ],
+      "id": "accbc3a3-2e22-49d8-9bd9-3c9f77234945",
+      "name": "Extract Skills (AI)",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "maxTries": 5
+    },
+    {
+      "parameters": {
+        "maxItems": 30
+      },
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        -48
+      ],
+      "id": "52138538-5d9b-446d-a0d5-32e01fde0608",
+      "name": "Top 30 Skills"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        48
+      ],
+      "id": "833a9324-baf2-4687-a2f0-8a59b3322e72",
+      "name": "Manual Run (testing)"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        -144
+      ],
+      "id": "d012a611-a2ff-41cf-92bb-2cb6c686d73e",
+      "name": "Weekly Schedule"
+    },
+    {
+      "parameters": {
+        "url": "=https://boards-api.greenhouse.io/v1/boards/{{ $json.company }}/jobs?content=true",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        -48
+      ],
+      "id": "f88ab0cd-59c3-48a5-b08d-87e29a0902c5",
+      "name": "Fetch Greenhouse Jobs",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "bf201da3-4c2b-4fb2-b40c-a78563a4ce29",
+              "leftValue": "={{ $json.title.toLowerCase() }}",
+              "rightValue": "backend|back-end|full ?stack|full-stack|software engineer|developer|machine learning|\\bml\\b|ai engineer|devops|site reliability|\\bsre\\b|platform|infrastructure|data engineer|data scien|algorithm|student|\\bintern\\b|junior",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "2165eca6-e2d0-4c47-ab57-d339cbbcc9e0",
+              "leftValue": "={{ $json.title.toLowerCase() }}",
+              "rightValue": "senior|\\bsr\\b|staff|principal|lead|manager|director|head|architect|sales|account|marketing|recruit",
+              "operator": {
+                "type": "string",
+                "operation": "notRegex"
+              }
+            },
+            {
+              "id": "d88a6d3f-d15d-4e30-879b-a65449d5b49d",
+              "leftValue": "={{ ($json.location?.name || '').toLowerCase() }}",
+              "rightValue": "israel|tel[ -]?aviv|herzliya|herzelia|ra'?anana|petah?[ -]?tikva|petach[ -]?tikva|haifa|jerusalem|be'?er[ -]?sheva|beersheba|yokneam|netanya|rehovot|ramat[ -]?gan|hod[ -]?hasharon|kfar[ -]?saba|caesarea|modi'?in|rosh[ -]?ha'?ayin|airport city|or yehuda|bnei[ -]?brak|holon|ness[ -]?ziona|givatayim",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "ignoreCase": true
+        }
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        -48
+      ],
+      "id": "93b5b1cb-6244-46e8-888b-4890bf321b7e",
+      "name": "Filter: Israel + Junior Roles"
+    },
+    {
+      "parameters": {
+        "maxItems": 5
+      },
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        -48
+      ],
+      "id": "1d5c5052-7ff2-4393-a5ae-0f91c3348f80",
+      "name": "Limit New Jobs"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "90dcb998-01f9-46a7-9b7e-be5f7c7d76ff",
+              "name": "job_id",
+              "value": "={{ $json.id }}",
+              "type": "string"
+            },
+            {
+              "id": "d5094350-26e9-4a62-a072-82ae141993ad",
+              "name": "title",
+              "value": "={{ $json.title }}",
+              "type": "string"
+            },
+            {
+              "id": "1f42f74f-28d7-4a5c-9cfe-837b01b03585",
+              "name": "url",
+              "value": "={{ $json.absolute_url }}",
+              "type": "string"
+            },
+            {
+              "id": "e5ab1a15-9656-4a3e-b250-c13076a75d28",
+              "name": "location",
+              "value": "={{ $json.location.name }}",
+              "type": "string"
+            },
+            {
+              "id": "12ccf79a-cfa5-4e2b-a192-96f992e0513d",
+              "name": "description",
+              "value": "={{ $json.content }}",
+              "type": "string"
+            },
+            {
+              "id": "e683701c-784a-4df9-91ce-ec8f3bfde9c8",
+              "name": "company",
+              "value": "={{ $('Companies').item.json.company }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1792,
+        -48
+      ],
+      "id": "2174a8ae-37fb-410e-8ca6-c4b089581102",
+      "name": "Select Fields"
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"seniority\": { \"type\": \"string\" },\n    \"skills\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"name\":     { \"type\": \"string\" },\n          \"category\": { \"type\": \"string\" },\n          \"level\":    { \"type\": \"string\" }\n        },\n        \"required\": [\"name\", \"category\", \"level\"]\n      }\n    }\n  },\n  \"required\": [\"seniority\", \"skills\"]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2512,
+        192
+      ],
+      "id": "e6687a0a-03e8-454f-84fb-622ae6970d10",
+      "name": "Skills Schema"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        2208,
+        240
+      ],
+      "id": "730d230d-1318-4f83-a901-31054eed93e5",
+      "name": "Gemini Extract (main)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "GBGEGr54F54HuBMW",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        2368,
+        240
+      ],
+      "id": "ad5f84a7-e202-48fc-8c65-5814a00ab10a",
+      "name": "Gemini Extract (fallback)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "GBGEGr54F54HuBMW",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appQFth4vkHuMDFTZ",
+          "mode": "list",
+          "cachedResultName": "Job Market Radar",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblo9U57fSpav5JTv",
+          "mode": "list",
+          "cachedResultName": "Postings",
+          "cachedResultUrl": "https://airtable.com/appQFth4vkHuMDFTZ/tblo9U57fSpav5JTv"
+        },
+        "returnAll": "={{ true }}",
+        "options": {
+          "fields": [
+            "title",
+            "skills_json",
+            "url",
+            "company"
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.2,
+      "position": [
+        3152,
+        -48
+      ],
+      "id": "e1077150-7366-411f-b81c-b484c16d909f",
+      "name": "All Postings",
+      "executeOnce": true,
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "xnrEUYhvXlGlIv2l",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.6-flash",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        4512,
+        192
+      ],
+      "id": "83b03202-ea58-440d-a2b5-55b3f90347bd",
+      "name": "Gemini Gap (main)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "GBGEGr54F54HuBMW",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        4640,
+        192
+      ],
+      "id": "8f15caaa-d6a0-44df-8518-2f855ac4abf7",
+      "name": "Gemini Gap (fallback)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "GBGEGr54F54HuBMW",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"covered_by_profile\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } },\n    \"gaps\": {\n      \"type\": \"array\", \"minItems\": 2, \"maxItems\": 3,\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"candidate\": { \"type\": \"integer\", \"minimum\": 1, \"maximum\": 10 },\n          \"priority\":  { \"type\": \"integer\", \"minimum\": 1, \"maximum\": 3 },\n          \"why\":       { \"type\": \"string\" },\n          \"syllabus\":  { \"type\": \"array\", \"items\": { \"type\": \"string\" }, \"minItems\": 3 },\n          \"project\":   { \"type\": \"string\" }\n        },\n        \"required\": [\"candidate\", \"priority\", \"why\", \"syllabus\", \"project\"]\n      }\n    }\n  },\n  \"required\": [\"covered_by_profile\", \"gaps\"]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        4768,
+        192
+      ],
+      "id": "bb80834a-a1b4-4fbe-a0a5-e1eb6416b0cf",
+      "name": "Gap Schema"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Split Out": {
+      "main": [
+        [
+          {
+            "node": "Filter: Israel + Junior Roles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Skills (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Job + Skills": {
+      "main": [
+        [
+          {
+            "node": "Save Posting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Companies": {
+      "main": [
+        [
+          {
+            "node": "Fetch Greenhouse Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Existing Postings": {
+      "main": [
+        [
+          {
+            "node": "Companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep New Jobs": {
+      "main": [
+        [
+          {
+            "node": "Limit New Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Posting": {
+      "main": [
+        [
+          {
+            "node": "All Postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Skills": {
+      "main": [
+        [
+          {
+            "node": "Top 30 Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Gaps": {
+      "main": [
+        [
+          {
+            "node": "Gap Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split gaps": {
+      "main": [
+        [
+          {
+            "node": "Save Learning Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Learning Plan": {
+      "main": [
+        [
+          {
+            "node": "Build Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Digest": {
+      "main": [
+        [
+          {
+            "node": "Send Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Skills": {
+      "main": [
+        [
+          {
+            "node": "Learning Progress",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gap Analysis": {
+      "main": [
+        [
+          {
+            "node": "Split gaps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Learning Progress": {
+      "main": [
+        [
+          {
+            "node": "Find Gaps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Skills (AI)": {
+      "main": [
+        [
+          {
+            "node": "Merge Job + Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top 30 Skills": {
+      "main": [
+        [
+          {
+            "node": "Save Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Run (testing)": {
+      "main": [
+        [
+          {
+            "node": "Existing Postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Schedule": {
+      "main": [
+        [
+          {
+            "node": "Existing Postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Greenhouse Jobs": {
+      "main": [
+        [
+          {
+            "node": "Split Out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter: Israel + Junior Roles": {
+      "main": [
+        [
+          {
+            "node": "Keep New Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limit New Jobs": {
+      "main": [
+        [
+          {
+            "node": "Select Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Fields": {
+      "main": [
+        [
+          {
+            "node": "Clean HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skills Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Extract Skills (AI)",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Extract (main)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Extract Skills (AI)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Extract (fallback)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Extract Skills (AI)",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "All Postings": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Gap (main)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Gap Analysis",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Gap (fallback)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Gap Analysis",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Gap Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Gap Analysis",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "timezone": "Asia/Jerusalem",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "errorWorkflow": "9jfSl3luOdYn57mS"
+  },
+  "versionId": "dd643f89-2d86-4640-9237-e7fdd607aced",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a17644a1de36cd63a215795070dfc357b3f7a181a7add170d07e571f415eeabf"
+  },
+  "nodeGroups": [],
+  "id": "gL61MDdozFOAFK2H",
+  "tags": []
+}

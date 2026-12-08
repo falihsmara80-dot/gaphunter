@@ -1,0 +1,108 @@
+{
+  "name": "Job Radar - Error Alert",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -272,
+        -80
+      ],
+      "id": "c709d1e7-69cf-4fc4-b524-e0db9bf2a997",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = s => String(s ?? '')\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst e = $input.first().json;\nconst node = e.execution?.lastNodeExecuted ?? 'unknown node';\nconst msg = (e.execution?.error?.message ?? 'unknown error').slice(0, 500);\nconst url = e.execution?.url ?? '';\n\nconst text = [\n  '🚨 <b>Job Radar failed</b>',\n  `<b>Node:</b> ${esc(node)}`,\n  `<b>Error:</b> ${esc(msg)}`,\n  url ? `<a href=\"${esc(url)}\">Open execution</a>` : '',\n].filter(Boolean).join('\\n');\n\nreturn [{ json: { text } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        -80
+      ],
+      "id": "cd96f99b-144c-457a-9947-33ba567a6d32",
+      "name": "Format Alert"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        176,
+        -80
+      ],
+      "id": "433e3611-7cf3-45fe-819a-687a970d8841",
+      "name": "Send Alert",
+      "webhookId": "47edfd15-a7cb-439e-b306-244ba68c1aad",
+      "retryOnFail": true,
+      "credentials": {
+        "telegramApi": {
+          "id": "Bb59c1Qgh21rjxa0",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Error Alert\nStarted automatically when the main workflow fails.\nSends a Telegram alert with the failed node and the error message.\nLives in a separate workflow: a crashed run can't alert about itself.",
+        "width": 448
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -144,
+        -272
+      ],
+      "id": "e81b24d5-fd83-4898-b3b6-88dae9a8333e",
+      "name": "Sticky Note"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "deef2fb1-975a-44a1-ab92-6dafb593a4dd",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a17644a1de36cd63a215795070dfc357b3f7a181a7add170d07e571f415eeabf"
+  },
+  "nodeGroups": [],
+  "id": "9jfSl3luOdYn57mS",
+  "tags": []
+}
