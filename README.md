@@ -6,7 +6,7 @@ An n8n automation that reads real job postings in the Israeli tech market every 
 
 Built for **AI Quest 1** of the [Place-IL](https://www.linkedin.com/company/place-il/) Playground program.
 
-🎥 **Demo (88 s): https://youtu.be/4keOKOO8IM8
+🎥 **Demo (88 s):** https://youtu.be/4keOKOO8IM8
 
 ![GapHunter workflow](docs/workflow-screenshot.png)
 
